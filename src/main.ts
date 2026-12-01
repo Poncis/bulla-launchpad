@@ -43,10 +43,10 @@ const doConnect = async () => {
 };
 $("connect").addEventListener("click", () => doConnect().catch((e) => alert(errMsg(e))));
 
-const refreshBalances = async () => {
+const refreshBalances = async (blockNumber?: bigint) => {
   if (!session) return;
   const tokens: Address[] = [WETH, ...(current ? [current.state.baseToken] : [])];
-  const b = await balances(session.account, tokens);
+  const b = await balances(session.account, tokens, blockNumber);
   const parts = [`ETH ${fmt(b.native, 18)}`, `WETH ${fmt(b.erc[0]!, 18)}`];
   if (current) parts.push(`${esc(current.base.symbol)} ${fmt(b.erc[1]!, current.base.decimals, 2)}`);
   $("balances").textContent = `Your balance · ${parts.join(" · ")}`;
@@ -130,7 +130,7 @@ const loadCurve = async (curve: Address, atBlock?: bigint) => {
   try {
     current = await readCurve(curve, atBlock);
     renderCurve(current);
-    void refreshBalances();
+    void refreshBalances(atBlock);
   } catch (e) {
     current = undefined;
     $("curve-view").textContent = errMsg(e);
@@ -222,29 +222,29 @@ const loadFeed = async () => {
   feed.className = "feed muted";
   feed.textContent = "Loading…";
   try {
-    const items = (await recentLaunches()).slice(0, 18);
+    const items = await recentLaunches();
     if (!items.length) { feed.textContent = "No launches yet — be the first layer."; return; }
     feed.className = "feed";
     feed.innerHTML = "";
     for (const item of items) {
       const card = document.createElement("button");
       card.className = "layer";
-      const statusLabel = item.status === "MIGRATED" ? "graduated" : item.status === "MIGRATION_READY" ? "ready" : item.status.toLowerCase();
-      card.innerHTML = `<b>…</b><code>${short(item.address)}</code>
+      const statusLabel = item.status === "MIGRATED" ? "graduated" : item.status === "MIGRATION_READY" ? "ready" : item.status === "ONCHAIN" ? "launched" : item.status.toLowerCase();
+      card.innerHTML = `<b>…</b><code>${short(item.token)}</code>
         <div class="meta"><span class="pill ${item.status === "MIGRATED" ? "grad" : ""}">${statusLabel}</span>
         <span class="muted">Config #${esc(item.configId)}</span></div>`;
       card.addEventListener("click", () => {
-        $<HTMLInputElement>("curve").value = item.curveAddress;
-        void loadCurve(item.curveAddress);
+        $<HTMLInputElement>("curve").value = item.curve;
+        void loadCurve(item.curve);
         $("trade-card").scrollIntoView({ behavior: "smooth", block: "start" });
       });
       feed.appendChild(card);
-      tokenInfo(item.address)
+      tokenInfo(item.token)
         .then((t) => { card.querySelector("b")!.textContent = `${t.name} · ${t.symbol}`; })
         .catch(() => { card.querySelector("b")!.textContent = "Unnamed token"; });
     }
   } catch (e) {
-    feed.textContent = `Could not load launches from the Ammora Data API (${errMsg(e)}). You can still paste a curve address above.`;
+    feed.textContent = `Could not load launches (${errMsg(e)}). You can still paste a curve address above.`;
   }
 };
 $("refresh").addEventListener("click", () => void loadFeed());

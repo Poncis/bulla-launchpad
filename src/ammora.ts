@@ -30,7 +30,6 @@ import {
   parseAmmoraV4LaunchCreatedReceipt,
   resolveAmmoraFinalizedHead,
   verifyAmmoraV4CoreAtBlock,
-  type AmmoraLaunchSummary,
   type AmmoraV4LaunchCurveState,
 } from "@ammora-protocol/sdk";
 
@@ -157,10 +156,10 @@ export const findEnabledConfig = async (maxScan = 60): Promise<bigint> => {
   throw new Error("No enabled WETH Config found on the Ammora registry right now.");
 };
 
-export const balances = async (account: Address, tokens: Address[]) => {
-  const native = await publicClient.getBalance({ address: account });
+export const balances = async (account: Address, tokens: Address[], blockNumber?: bigint) => {
+  const native = await publicClient.getBalance({ address: account, blockNumber });
   const erc = await Promise.all(tokens.map((address) =>
-    publicClient.readContract({ address, abi: erc20Abi, functionName: "balanceOf", args: [account] })));
+    publicClient.readContract({ address, abi: erc20Abi, functionName: "balanceOf", args: [account], blockNumber })));
   return { native, erc };
 };
 
@@ -209,9 +208,36 @@ export const readCurve = async (curve: Address, atBlock?: bigint): Promise<Curve
   return { curve, block, state, base, quote, progressBps: progress.progressBps };
 };
 
-export const recentLaunches = async (): Promise<AmmoraLaunchSummary[]> => {
-  const page = await dataApi.getLaunches({ chainId: BigInt(giwa.id) });
-  return page.items.filter((item) => !item.blacklisted && item.protocolVersion === 4);
+export type LaunchItem = { token: Address; curve: Address; configId: string; status: string };
+
+const withTimeout = <T,>(promise: Promise<T>, ms: number) => Promise.race([
+  promise,
+  new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timed out")), ms)),
+]);
+
+/** Indexed feed from the Ammora Data API, falling back to LaunchCreated logs straight from the chain. */
+export const recentLaunches = async (limit = 18): Promise<LaunchItem[]> => {
+  try {
+    const page = await withTimeout(dataApi.getLaunches({ chainId: BigInt(giwa.id) }), 6000);
+    const items = page.items
+      .filter((item) => !item.blacklisted && item.protocolVersion === 4)
+      .map((item) => ({ token: item.address, curve: item.curveAddress, configId: item.configId, status: item.status }));
+    if (items.length) return items.slice(0, limit);
+  } catch { /* fall through to onchain logs */ }
+  const event = ammoraLaunchFactoryV4Abi.find((x) => x.type === "event" && x.name === "LaunchCreated")!;
+  const head = await publicClient.getBlockNumber();
+  const found: LaunchItem[] = [];
+  const step = 9_000n;
+  for (let to = head, i = 0; to > 0n && i < 12 && found.length < limit; i++, to -= step + 1n) {
+    const from = to > step ? to - step : 0n;
+    const logs = await publicClient.getLogs({ address: core.launchFactory, event: event as never, fromBlock: from, toBlock: to });
+    for (const log of [...logs].reverse()) {
+      const args = (log as unknown as { args: { token: Address; curve: Address; configId: bigint } }).args;
+      found.push({ token: args.token, curve: args.curve, configId: args.configId.toString(), status: "ONCHAIN" });
+      if (found.length >= limit) break;
+    }
+  }
+  return found;
 };
 
 // ---------------------------------------------------------------- writes

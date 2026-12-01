@@ -288,17 +288,28 @@ export const planTrade = async (
 };
 
 export const executeTrade = async (s: Session, plan: TradePlan, amountIn: bigint, onStep: (m: string) => void) => {
+  const held = await publicClient.readContract({ address: plan.tokenIn, abi: erc20Abi, functionName: "balanceOf", args: [s.account] });
+  if (held < amountIn) {
+    if (plan.tokenIn.toLowerCase() !== WETH.toLowerCase()) {
+      throw new Error(`Not enough ${plan.view.base.symbol} in your wallet for this sell.`);
+    }
+    const shortfall = amountIn - held;
+    const eth = await publicClient.getBalance({ address: s.account });
+    if (eth < shortfall) throw new Error("Not enough ETH to wrap into WETH for this buy.");
+    onStep("Step 1/3 · Wrap ETH → WETH in your wallet…");
+    await wrapEth(s, shortfall);
+  }
   const allowance = await publicClient.readContract({
     address: plan.tokenIn, abi: erc20Abi, functionName: "allowance", args: [s.account, plan.view.curve],
   });
   if (allowance < amountIn) {
-    onStep("Approve the exact amount in your wallet…");
+    onStep("Step 2/3 · Approve the exact amount in your wallet…");
     await sendAndWait(s, {
       to: plan.tokenIn,
       data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [plan.view.curve, amountIn] }),
     });
   }
-  onStep("Confirm the swap in your wallet…");
+  onStep("Step 3/3 · Confirm the swap in your wallet…");
   return sendAndWait(s, plan.transaction);
 };
 

@@ -1,7 +1,7 @@
 import { formatUnits, isAddress, parseEther, parseUnits, type Address } from "viem";
 import {
-  DEFAULT_CONFIG_ID, EXPLORER, WETH,
-  balances, connect, createLaunch, executeTrade, makeMetadataUri, migrate, planTrade,
+  EXPLORER, WETH,
+  balances, connect, createLaunch, executeTrade, findEnabledConfig, makeMetadataUri, migrate, planTrade,
   readConfig, readCurve, recentLaunches, tokenInfo, wrapEth,
   type CurveView, type Session, type TradePlan,
 } from "./ammora";
@@ -53,8 +53,14 @@ const refreshBalances = async () => {
 };
 
 // ---------------------------------------------------------------- launch
-const configInput = () => {
-  const raw = (document.querySelector<HTMLInputElement>("[name=config]")!.value || "").trim();
+const configField = () => document.querySelector<HTMLInputElement>("[name=config]")!;
+const configInput = async () => {
+  const raw = configField().value.trim();
+  if (!raw) {
+    const id = await findEnabledConfig();
+    configField().value = id.toString();
+    return id;
+  }
   if (!/^\d+$/.test(raw)) throw new Error("Config ID must be a whole number");
   return BigInt(raw);
 };
@@ -62,7 +68,8 @@ const configInput = () => {
 const showConfig = async () => {
   const el = $("config-info");
   try {
-    const { entry, quoteSymbol, quoteDecimals } = await readConfig(configInput());
+    el.textContent = "Finding an enabled Config…";
+    const { entry, quoteSymbol, quoteDecimals } = await readConfig(await configInput());
     el.innerHTML = `Config #${entry.configId} · ${entry.enabled ? "enabled" : "<b>disabled</b>"} · supply ${fmt(entry.config.totalSupply, entry.config.tokenDecimals, 0)}
       · graduates at ${fmt(entry.config.migrationQuoteThreshold, quoteDecimals)} ${esc(quoteSymbol)}
       · creation fee ${fmt(entry.config.poolCreationFee, 18)} ETH`;
@@ -83,8 +90,10 @@ $("launch-form").addEventListener("submit", async (event) => {
     const name = String(data.get("name")).trim();
     const symbol = String(data.get("symbol")).trim().toUpperCase();
     const metadataURI = makeMetadataUri({ name, symbol, description: String(data.get("description") ?? ""), image: String(data.get("image") ?? "") });
+    setStatus(status, "Finding an enabled Config…");
+    const configId = await configInput();
     setStatus(status, "Confirm the launch in your wallet…");
-    const created = await createLaunch(s, { configId: configInput(), name, symbol, metadataURI });
+    const created = await createLaunch(s, { configId, name, symbol, metadataURI });
     setStatus(status, `✓ ${esc(symbol)} launched · token ${addrLink(created.token)} · curve ${addrLink(created.curve)} · ${txLink(created.hash)}<br/>
       It appears for trading once confirmed (≈1 min).`, "ok");
     $<HTMLInputElement>("curve").value = created.curve;
@@ -241,7 +250,6 @@ const loadFeed = async () => {
 $("refresh").addEventListener("click", () => void loadFeed());
 
 // ---------------------------------------------------------------- boot
-document.querySelector<HTMLInputElement>("[name=config]")!.value = DEFAULT_CONFIG_ID.toString();
 const fromHash = location.hash.slice(1);
 if (isAddress(fromHash)) { $<HTMLInputElement>("curve").value = fromHash; void loadCurve(fromHash); }
 void loadFeed();

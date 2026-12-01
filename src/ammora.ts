@@ -19,6 +19,7 @@ import {
   AMMORA_FEE_POLICY_VERSION,
   AmmoraDataApiClient,
   AmmoraV4LaunchCurveClient,
+  ammoraLaunchConfigRegistryV4Abi,
   ammoraLaunchFactoryV4Abi,
   ammoraLaunchPoolV4Abi,
   buildCreateAmmoraV4Launch,
@@ -39,8 +40,6 @@ if (launch.protocolVersion !== 4) throw new Error("Expected the Ammora V4 launch
 export const RPC_URL = deployment.chain.rpcUrls[0]!;
 export const EXPLORER = deployment.chain.blockExplorerUrl ?? "https://sepolia-explorer.giwa.io";
 export const DATA_API = "https://ammora-giwa-sepolia-data.fly.dev";
-/** Reviewed GIWA template Config used by Ammora's own launchpad guide. */
-export const DEFAULT_CONFIG_ID = 6n;
 /** WETH on GIWA (OP-stack predeploy). Gas is native ETH; curve buys spend WETH. */
 export const WETH: Address = "0x4200000000000000000000000000000000000006";
 
@@ -133,6 +132,29 @@ export const readConfig = async (configId: bigint) => {
     publicClient.readContract({ address: entry.config.quoteToken, abi: erc20Abi, functionName: "decimals" }),
   ]);
   return { entry, quoteSymbol, quoteDecimals, block };
+};
+
+/**
+ * Finds the newest enabled Config that trades against WETH, scanning back from
+ * the registry's nextConfigId. Configs are immutable, so the result is cached.
+ */
+let cachedConfigId: bigint | undefined;
+export const findEnabledConfig = async (maxScan = 60): Promise<bigint> => {
+  if (cachedConfigId !== undefined) return cachedConfigId;
+  const block = await snapshotBlock();
+  const next = await publicClient.readContract({
+    address: core.configRegistry, abi: ammoraLaunchConfigRegistryV4Abi, functionName: "nextConfigId", blockNumber: block,
+  }) as bigint;
+  for (let id = next - 1n; id >= 1n && next - id <= BigInt(maxScan); id--) {
+    try {
+      const entry = await getAmmoraV4ConfigAtBlock(publicClient, core.configRegistry, id, block);
+      if (entry.enabled && entry.config.quoteToken.toLowerCase() === WETH.toLowerCase()) {
+        cachedConfigId = id;
+        return id;
+      }
+    } catch { /* unreadable or foreign config: skip */ }
+  }
+  throw new Error("No enabled WETH Config found on the Ammora registry right now.");
 };
 
 export const balances = async (account: Address, tokens: Address[]) => {

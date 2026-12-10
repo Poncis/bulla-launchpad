@@ -14,10 +14,14 @@ import {
 import type { Address, Hex } from "viem";
 
 /**
- * Bulla's registered Config. Filled in once the owner has signed the registration
- * on the #setup screen. While it is null, launches use a shared Config and the UI says so.
+ * Bulla's registered Config (2.5% curve fee, 6.5 WETH target), signed by the owner on #setup.
+ * If this is null, launches use a shared Config and the UI says so.
  */
-export const OFFICIAL = null as { id: bigint; hash: Hex; owner: Address } | null;
+export const OFFICIAL = {
+  id: 183n,
+  hash: "0x32be5bf9949ee65bc3f2664fc96a1103193bda0881b3152fbc867d4c5b8b0820",
+  owner: "0x0a32059eb484b58b55d8de00312d3b9c06838321",
+} as { id: bigint; hash: Hex; owner: Address } | null;
 
 export const WETH: Address = "0x4200000000000000000000000000000000000006";
 

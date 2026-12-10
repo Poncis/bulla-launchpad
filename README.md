@@ -4,7 +4,7 @@ Long before coins existed, Mesopotamian merchants recorded what was owed with sm
 
 Bulla is a small, static token launchpad on **GIWA Sepolia (testnet)**, built on [`@ammora-protocol/sdk`](https://www.npmjs.com/package/@ammora-protocol/sdk):
 
-1. **Launch a token.** Enter a name, symbol, description and image. The token and its bonding curve are created in one transaction through Ammora's reviewed V4 `LaunchFactory`, using Bulla's own Config once it is registered (until then, the newest shared WETH Config that can graduate). A review panel shows supply, graduation target, fee split and network fee before anything is signed.
+1. **Launch a token.** Enter a name, symbol, description and image. The token and its bonding curve are created in one transaction through Ammora's reviewed V4 `LaunchFactory`, using Bulla's own Config **#183**. A review panel shows supply, graduation target, fee split and network fee before anything is signed.
 2. **Trade on the curve.** Quote and buy (WETH → token) or sell (token → WETH). Each trade gets a 1% minimum-output guard, an exact-amount approval and a simulation before signing.
 3. **Graduate.** When a buy fills the curve, it becomes *Ready to graduate*. Anyone can then send the permissionless `migrate()` transaction, which moves the liquidity into a concentrated AMM pool.
 4. **Sealed tokens.** Recent launches come from the Ammora Data API. Click one to trade it.

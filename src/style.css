@@ -57,9 +57,9 @@ h2 .btn { margin-left: auto; }
 
 label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; color: var(--ink-2); margin-bottom: 12px; }
 label small { font-weight: 400; }
-input, textarea { font: 15px "IBM Plex Sans", sans-serif; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; width: 100%; }
+input, textarea, select { font: 15px "IBM Plex Sans", sans-serif; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; width: 100%; }
 #curve { font-family: "IBM Plex Mono", monospace; font-size: 13px; }
-input:focus, textarea:focus { outline: 2px solid var(--ochre); border-color: transparent; }
+input:focus, textarea:focus, select:focus { outline: 2px solid var(--ochre); border-color: transparent; }
 .row2 { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
 details { margin: 4px 0 14px; font-size: 13px; color: var(--ink-2); }
 summary { cursor: pointer; margin-bottom: 10px; }
@@ -101,3 +101,12 @@ summary { cursor: pointer; margin-bottom: 10px; }
 footer { text-align: center; padding: 28px 16px 40px; font-size: 13px; color: var(--ink-2); }
 .feed.muted { display: block; }
 @media (max-width: 480px) { .net { display: none; } }
+
+.plan { border: 1px solid var(--ochre); background: #fff; border-radius: 10px; padding: 14px; margin-top: 14px; font-size: 13px; }
+.plan h3 { font: 600 16px "Fraunces", serif; margin: 0 0 8px; }
+.plan .kv { padding: 5px 0; border-bottom: 1px dashed var(--line); }
+.plan .kv > :last-child { text-align: right; color: var(--ink); }
+.plan p { margin: 10px 0; color: var(--ink-2); }
+.earn { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; border-top: 1px dashed var(--line); padding-top: 12px; }
+.row-even { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+@media (max-width: 640px) { .row-even { grid-template-columns: 1fr; } }

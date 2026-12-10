@@ -41,10 +41,11 @@
           <label><span>Image URL <small>(optional)</small></span><input name="image" type="url" placeholder="https://…/logo.png" /></label>
           <details>
             <summary>Advanced</summary>
-            <label><span>Config ID <small>(empty = newest enabled)</small></span><input name="config" inputmode="numeric" placeholder="auto" /></label>
+            <label><span>Config ID <small>(empty = Bulla's default)</small></span><input name="config" inputmode="numeric" placeholder="auto" /></label>
             <p class="hint" id="config-info">The Config fixes supply, curve shape, fees and graduation.</p>
           </details>
-          <button class="btn" type="submit">Launch token</button>
+          <button class="btn" type="submit">Review launch</button>
+          <div class="plan hidden" id="launch-plan"></div>
           <p class="status" id="launch-status"></p>
         </form>
       </section>
@@ -66,8 +67,28 @@
         </div>
         <p class="status" id="trade-status"></p>
         <p class="hint" id="balances"></p>
+        <div class="earn hidden" id="earnings"><span id="earned"></span><button class="btn ghost small" id="claim">Claim</button></div>
       </section>
     </div>
+
+    <section class="card wide hidden" id="setup">
+      <h2>Launchpad owner setup</h2>
+      <p class="hint">Registers Bulla's own Config on GIWA Sepolia. The wallet that signs becomes the owner and receives the owner fee.
+        A registered Config can never be edited; different terms need a new one.</p>
+      <div class="row-even">
+        <label>Trading fee<select id="setup-fee">
+          <option value="shared">2.5% total: 1.5% owner, 0.5% token creator, 0.5% Ammora</option>
+          <option value="ownerOnly">1.88% total: 1.5% owner, 0.38% Ammora</option>
+        </select></label>
+        <label>Graduation target<select id="setup-target">
+          <option value="standard">6.5 WETH (recommended by Ammora)</option>
+          <option value="quick">0.05 WETH (quick test)</option>
+        </select></label>
+      </div>
+      <button class="btn" id="setup-review">Review Config</button>
+      <div class="plan hidden" id="setup-plan"></div>
+      <p class="status" id="setup-status"></p>
+    </section>
 
     <section class="card wide">
       <h2><span class="n">03</span> Sealed tokens <small>— recent launches on Ammora</small>

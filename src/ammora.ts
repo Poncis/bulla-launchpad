@@ -22,16 +22,21 @@ import {
   ammoraLaunchConfigRegistryV4Abi,
   ammoraLaunchFactoryV4Abi,
   ammoraLaunchPoolV4Abi,
+  buildClaimFeeVaultFor,
+  buildCreateAmmoraV4Config,
   buildCreateAmmoraV4Launch,
   classifyAmmoraV4ExactInputFill,
+  feeVaultAbi,
   getAmmoraV4ConfigAtBlock,
   giwaSepoliaAutoRoute,
   giwaSepoliaAutoRouteDeployment as deployment,
+  parseAmmoraV4ConfigCreatedReceipt,
   parseAmmoraV4LaunchCreatedReceipt,
   resolveAmmoraFinalizedHead,
   verifyAmmoraV4CoreAtBlock,
   type AmmoraV4LaunchCurveState,
 } from "@ammora-protocol/sdk";
+import { OFFICIAL, WETH, assertCanGraduate, authorConfig, isLaunchable, isOfficial, type FeePreset, type Target } from "./policy";
 
 const launch = deployment.contracts.launch;
 if (launch.protocolVersion !== 4) throw new Error("Expected the Ammora V4 launch generation");
@@ -39,8 +44,7 @@ if (launch.protocolVersion !== 4) throw new Error("Expected the Ammora V4 launch
 export const RPC_URL = deployment.chain.rpcUrls[0]!;
 export const EXPLORER = deployment.chain.blockExplorerUrl ?? "https://sepolia-explorer.giwa.io";
 export const DATA_API = "https://ammora-giwa-sepolia-data.fly.dev";
-/** WETH on GIWA (OP-stack predeploy). Gas is native ETH; curve buys spend WETH. */
-export const WETH: Address = "0x4200000000000000000000000000000000000006";
+export { WETH };
 
 export const core = {
   configRegistry: launch.configRegistry,
@@ -134,11 +138,12 @@ export const readConfig = async (configId: bigint) => {
 };
 
 /**
- * Finds the newest enabled Config that trades against WETH, scanning back from
- * the registry's nextConfigId. Configs are immutable, so the result is cached.
+ * The Config new launches use: Bulla's own once it is registered, otherwise the
+ * newest shared WETH Config that can actually graduate.
  */
 let cachedConfigId: bigint | undefined;
-export const findEnabledConfig = async (maxScan = 60): Promise<bigint> => {
+export const defaultConfig = async (maxScan = 60): Promise<bigint> => {
+  if (OFFICIAL) return OFFICIAL.id;
   if (cachedConfigId !== undefined) return cachedConfigId;
   const block = await snapshotBlock();
   const next = await publicClient.readContract({
@@ -147,13 +152,10 @@ export const findEnabledConfig = async (maxScan = 60): Promise<bigint> => {
   for (let id = next - 1n; id >= 1n && next - id <= BigInt(maxScan); id--) {
     try {
       const entry = await getAmmoraV4ConfigAtBlock(publicClient, core.configRegistry, id, block);
-      if (entry.enabled && entry.config.quoteToken.toLowerCase() === WETH.toLowerCase()) {
-        cachedConfigId = id;
-        return id;
-      }
+      if (isLaunchable(entry)) return cachedConfigId = id;
     } catch { /* unreadable or foreign config: skip */ }
   }
-  throw new Error("No enabled WETH Config found on the Ammora registry right now.");
+  throw new Error("No WETH Config that can graduate was found on the Ammora registry right now.");
 };
 
 export const balances = async (account: Address, tokens: Address[], blockNumber?: bigint) => {
@@ -250,12 +252,15 @@ export const makeMetadataUri = (meta: { name: string; symbol: string; descriptio
   return `data:application/json;base64,${btoa(binary)}`;
 };
 
-export const createLaunch = async (
-  s: Session,
-  input: { configId: bigint; name: string; symbol: string; metadataURI: string },
-) => {
-  const { entry } = await readConfig(input.configId);
+export type LaunchInput = { configId: bigint; name: string; symbol: string; metadataURI: string };
+export type LaunchPlan = Awaited<ReturnType<typeof planLaunch>>;
+
+/** Reads and qualifies the Config and builds the exact transaction. Nothing is signed here. */
+export const planLaunch = async (s: Session, input: LaunchInput) => {
+  const { entry, quoteSymbol, quoteDecimals } = await readConfig(input.configId);
   if (!entry.enabled) throw new Error(`Config #${input.configId} is disabled; pick another Config.`);
+  if (OFFICIAL && input.configId === OFFICIAL.id && !isOfficial(entry)) throw new Error("Bulla's Config does not match its published identity.");
+  assertCanGraduate(entry.config, entry.segments, entry.configHash);
   const tx = buildCreateAmmoraV4Launch({
     name: input.name,
     symbol: input.symbol,
@@ -263,14 +268,61 @@ export const createLaunch = async (
     creatorMetadataURI: input.metadataURI,
     tokenDecimals: entry.config.tokenDecimals,
   }, input.configId, entry.config.poolCreationFee);
-  const receipt = await sendAndWait(s, { to: core.launchFactory, data: tx.data, value: tx.value });
+  const transaction = { to: core.launchFactory, data: tx.data, value: tx.value };
+  const gasCost = await estimateCost(s.account, transaction);
+  return { input, entry, quoteSymbol, quoteDecimals, official: isOfficial(entry), transaction, gasCost, account: s.account };
+};
+
+export const executeLaunch = async (s: Session, plan: LaunchPlan) => {
+  if (s.account !== plan.account) throw new Error("The wallet changed. Review the plan again.");
+  const receipt = await sendAndWait(s, plan.transaction);
   // Token & curve come from the canonical receipt, never from a prediction.
   const created = parseAmmoraV4LaunchCreatedReceipt(receipt, core.launchFactory);
-  if (created.configId !== input.configId || created.configHash !== entry.configHash) {
+  if (created.configId !== plan.input.configId || created.configHash !== plan.entry.configHash) {
     throw new Error("Launch receipt does not match the selected Config");
   }
   return { ...created, hash: receipt.transactionHash };
 };
+
+/** Execution gas only; the network adds a small data fee on top. Undefined when the wallet cannot fund it yet. */
+const estimateCost = async (account: Address, tx: { to: Address; data: Hex; value?: bigint }) => {
+  try {
+    const [gas, price] = await Promise.all([publicClient.estimateGas({ account, ...tx }), publicClient.getGasPrice()]);
+    return gas * price;
+  } catch { return undefined; }
+};
+
+// ---------------------------------------------------------------- launchpad owner
+
+export type ConfigPlan = Awaited<ReturnType<typeof planConfig>>;
+
+/** Authors Bulla's Config for the connected wallet and dry-runs its registration. Nothing is signed here. */
+export const planConfig = async (s: Session, preset: FeePreset, target: Target) => {
+  await verifyAmmoraV4CoreAtBlock(publicClient, core, await snapshotBlock());
+  const { config, segments } = authorConfig(s.account, preset, target);
+  const transaction = { to: core.configRegistry, data: buildCreateAmmoraV4Config(config, segments, s.account).data };
+  await publicClient.call({ account: s.account, ...transaction });
+  return { config, segments, transaction, gasCost: await estimateCost(s.account, transaction), account: s.account };
+};
+
+export const registerConfig = async (s: Session, plan: ConfigPlan) => {
+  if (s.account !== plan.account) throw new Error("The wallet changed. Review the plan again.");
+  const receipt = await sendAndWait(s, plan.transaction);
+  const created = parseAmmoraV4ConfigCreatedReceipt(receipt, core.configRegistry);
+  return { id: created.configId, configHash: created.configHash, owner: s.account, hash: receipt.transactionHash };
+};
+
+const feeVault = () => publicClient.readContract({
+  address: core.launchFactory, abi: ammoraLaunchFactoryV4Abi, functionName: "feeVault",
+}) as Promise<Address>;
+
+/** WETH curve fees waiting for this wallet, as launchpad owner and as token creator combined. */
+export const claimableFees = async (account: Address) => publicClient.readContract({
+  address: await feeVault(), abi: feeVaultAbi, functionName: "claimable", args: [WETH, account],
+}) as Promise<bigint>;
+
+export const claimFees = async (s: Session) =>
+  sendAndWait(s, { to: await feeVault(), data: buildClaimFeeVaultFor(WETH, s.account, s.account).data });
 
 export const wrapEth = (s: Session, amount: bigint) =>
   sendAndWait(s, { to: WETH, data: encodeFunctionData({ abi: wethAbi, functionName: "deposit" }), value: amount });

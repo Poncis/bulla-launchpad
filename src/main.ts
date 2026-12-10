@@ -1,10 +1,11 @@
 import { formatUnits, isAddress, parseEther, parseUnits, type Address } from "viem";
 import {
   EXPLORER, WETH,
-  balances, connect, createLaunch, executeTrade, findEnabledConfig, makeMetadataUri, migrate, planTrade,
-  readConfig, readCurve, recentLaunches, tokenInfo, wrapEth,
-  type CurveView, type Session, type TradePlan,
+  balances, claimableFees, claimFees, connect, defaultConfig, executeLaunch, executeTrade, makeMetadataUri, migrate,
+  planConfig, planLaunch, planTrade, readConfig, readCurve, recentLaunches, registerConfig, tokenInfo, wrapEth,
+  type ConfigPlan, type CurveView, type LaunchPlan, type Session, type TradePlan,
 } from "./ammora";
+import { OFFICIAL, feeSplit, type FeePreset, type Target } from "./policy";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
@@ -25,6 +26,14 @@ const setStatus = (el: HTMLElement, html: string, kind: "" | "ok" | "err" = "") 
   el.innerHTML = html;
 };
 
+const row = (k: string, v: string) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`;
+const percent = (n: number) => `${Number(n.toFixed(3))}%`;
+const gasText = (cost?: bigint) => cost === undefined ? "shown by your wallet" : `≈ ${fmt(cost, 18, 8)} ETH`;
+const feeText = (c: Parameters<typeof feeSplit>[0]) => {
+  const f = feeSplit(c);
+  return `${percent(f.total)} <small>(launchpad owner ${percent(f.owner)}, token creator ${percent(f.creator)}, Ammora ${percent(f.protocol)})</small>`;
+};
+
 let session: Session | undefined;
 let side: "buy" | "sell" = "buy";
 let current: CurveView | undefined;
@@ -40,7 +49,27 @@ const doConnect = async () => {
   session = await connect();
   $("connect").textContent = short(session.account);
   void refreshBalances();
+  void refreshEarnings();
 };
+const refreshEarnings = async () => {
+  if (!session) return;
+  try {
+    const owed = await claimableFees(session.account);
+    $("earned").textContent = `Your unclaimed curve fees: ${fmt(owed, 18, 9)} WETH`;
+    $("earnings").classList.toggle("hidden", owed === 0n);
+  } catch { $("earnings").classList.add("hidden"); }
+};
+$("claim").addEventListener("click", async () => {
+  const status = $("trade-status");
+  try {
+    const s = await requireSession();
+    setStatus(status, "Confirm the claim in your wallet…");
+    const r = await claimFees(s);
+    setStatus(status, `✓ Fees claimed · ${txLink(r.transactionHash)}`, "ok");
+    void refreshBalances();
+    void refreshEarnings();
+  } catch (e) { setStatus(status, errMsg(e), "err"); }
+});
 $("connect").addEventListener("click", () => doConnect().catch((e) => alert(errMsg(e))));
 
 const refreshBalances = async (blockNumber?: bigint) => {
@@ -57,7 +86,7 @@ const configField = () => document.querySelector<HTMLInputElement>("[name=config
 const configInput = async () => {
   const raw = configField().value.trim();
   if (!raw) {
-    const id = await findEnabledConfig();
+    const id = await defaultConfig();
     configField().value = id.toString();
     return id;
   }
@@ -68,42 +97,125 @@ const configInput = async () => {
 const showConfig = async () => {
   const el = $("config-info");
   try {
-    el.textContent = "Finding an enabled Config…";
+    el.textContent = "Finding the Config…";
     const { entry, quoteSymbol, quoteDecimals } = await readConfig(await configInput());
     el.innerHTML = `Config #${entry.configId} · ${entry.enabled ? "enabled" : "<b>disabled</b>"} · supply ${fmt(entry.config.totalSupply, entry.config.tokenDecimals, 0)}
       · graduates at ${fmt(entry.config.migrationQuoteThreshold, quoteDecimals)} ${esc(quoteSymbol)}
-      · creation fee ${fmt(entry.config.poolCreationFee, 18)} ETH`;
+      · creation fee ${fmt(entry.config.poolCreationFee, 18)} ETH · trading fee ${feeText(entry.config)}`;
   } catch (e) { el.textContent = `Could not read Config: ${errMsg(e)}`; }
 };
 document.querySelector("[name=config]")!.addEventListener("change", showConfig);
 document.querySelector("details")!.addEventListener("toggle", showConfig, { once: true });
 
-$("launch-form").addEventListener("submit", async (event) => {
+let launchPlan: LaunchPlan | undefined;
+const launchForm = $<HTMLFormElement>("launch-form");
+const closeLaunchPlan = () => { launchPlan = undefined; $("launch-plan").classList.add("hidden"); };
+launchForm.addEventListener("input", closeLaunchPlan);
+
+launchForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const form = event.currentTarget as HTMLFormElement;
-  const data = new FormData(form);
+  const data = new FormData(launchForm);
   const status = $("launch-status");
-  const button = form.querySelector("button[type=submit]") as HTMLButtonElement;
+  const button = launchForm.querySelector("button[type=submit]") as HTMLButtonElement;
   button.disabled = true;
+  closeLaunchPlan();
   try {
     const s = await requireSession();
     const name = String(data.get("name")).trim();
     const symbol = String(data.get("symbol")).trim().toUpperCase();
+    if (!name || !symbol) throw new Error("Enter a name and a symbol");
     const metadataURI = makeMetadataUri({ name, symbol, description: String(data.get("description") ?? ""), image: String(data.get("image") ?? "") });
-    setStatus(status, "Finding an enabled Config…");
-    const configId = await configInput();
-    setStatus(status, "Confirm the launch in your wallet…");
-    const created = await createLaunch(s, { configId, name, symbol, metadataURI });
-    setStatus(status, `✓ ${esc(symbol)} launched · token ${addrLink(created.token)} · curve ${addrLink(created.curve)} · ${txLink(created.hash)}<br/>
-      It appears for trading once confirmed (≈1 min).`, "ok");
-    $<HTMLInputElement>("curve").value = created.curve;
-    form.reset();
-    setTimeout(() => void loadCurve(created.curve, created.receiptBlockNumber), 1500);
-    setTimeout(() => void loadFeed(), 60_000);
+    setStatus(status, "Checking that this launch can graduate…");
+    const p = await planLaunch(s, { configId: await configInput(), name, symbol, metadataURI });
+    launchPlan = p;
+    const c = p.entry.config;
+    $("launch-plan").innerHTML = `<h3>Review before you sign</h3>
+      ${row("Token", `${esc(name)} (${esc(symbol)})`)}
+      ${row("Supply", fmt(c.totalSupply, c.tokenDecimals, 0))}
+      ${row("Graduates at", c.migrationQuoteThreshold > 0n ? `${fmt(c.migrationQuoteThreshold, p.quoteDecimals)} ${esc(p.quoteSymbol)}` : "the end of the curve")}
+      ${row("Trading fee on the curve", feeText(c))}
+      ${row("Creation fee", `${fmt(c.poolCreationFee, 18)} ETH`)}
+      ${row("Network fee", gasText(p.gasCost))}
+      ${row("Config", `#${p.entry.configId} ${p.official ? "(Bulla)" : "(shared, not owned by Bulla)"}`)}
+      <p>One transaction creates the token and its curve. Name, supply and fees cannot be changed afterwards.</p>
+      <div class="actions"><button type="button" class="btn" id="launch-confirm">Sign and launch</button>
+      <button type="button" class="btn ghost" id="launch-cancel">Cancel</button></div>`;
+    $("launch-plan").classList.remove("hidden");
+    $("launch-cancel").addEventListener("click", () => { closeLaunchPlan(); setStatus(status, ""); });
+    $("launch-confirm").addEventListener("click", () => void confirmLaunch());
+    setStatus(status, "Nothing has been sent yet.");
   } catch (e) {
     setStatus(status, errMsg(e), "err");
   } finally { button.disabled = false; }
 });
+
+const confirmLaunch = async () => {
+  const p = launchPlan;
+  if (!p) return;
+  const status = $("launch-status");
+  const button = $<HTMLButtonElement>("launch-confirm");
+  button.disabled = true;
+  try {
+    setStatus(status, "Confirm the launch in your wallet…");
+    const created = await executeLaunch(await requireSession(), p);
+    closeLaunchPlan();
+    setStatus(status, `✓ ${esc(p.input.symbol)} launched · token ${addrLink(created.token)} · curve ${addrLink(created.curve)} · ${txLink(created.hash)}<br/>
+      It appears for trading once confirmed (≈1 min).`, "ok");
+    $<HTMLInputElement>("curve").value = created.curve;
+    launchForm.reset();
+    setTimeout(() => void loadCurve(created.curve, created.receiptBlockNumber), 1500);
+    setTimeout(() => void loadFeed(), 60_000);
+  } catch (e) {
+    setStatus(status, errMsg(e), "err");
+    button.disabled = false;
+  }
+};
+
+// ---------------------------------------------------------------- owner setup (#setup)
+let configPlan: ConfigPlan | undefined;
+const closeSetupPlan = () => { configPlan = undefined; $("setup-plan").classList.add("hidden"); };
+["setup-fee", "setup-target"].forEach((id) => $(id).addEventListener("change", closeSetupPlan));
+
+$("setup-review").addEventListener("click", async () => {
+  const status = $("setup-status");
+  const button = $<HTMLButtonElement>("setup-review");
+  button.disabled = true;
+  closeSetupPlan();
+  try {
+    const s = await requireSession();
+    setStatus(status, "Building the Config and dry-running it on GIWA…");
+    const p = await planConfig(s, $<HTMLSelectElement>("setup-fee").value as FeePreset, $<HTMLSelectElement>("setup-target").value as Target);
+    configPlan = p;
+    $("setup-plan").innerHTML = `<h3>Review before you sign</h3>
+      ${row("Owner and fee recipient", addrLink(s.account))}
+      ${row("Trading fee on the curve", feeText(p.config))}
+      ${row("Supply of each token", fmt(p.config.totalSupply, p.config.tokenDecimals, 0))}
+      ${row("Graduates at", `${fmt(p.config.migrationQuoteThreshold, 18)} WETH`)}
+      ${row("Fee after graduation", `${percent(p.config.postMigrationFeeBps / 100)} <small>(Ammora's share, then the locked liquidity positions)</small>`)}
+      ${row("Graduated liquidity", "locked forever <small>(62.5% owner, 37.5% creator)</small>")}
+      ${row("Network fee", gasText(p.gasCost))}
+      <p><b>These terms are permanent.</b> Check that the owner address is yours.</p>
+      <div class="actions"><button type="button" class="btn" id="setup-confirm">Sign and register</button></div>`;
+    $("setup-plan").classList.remove("hidden");
+    $("setup-confirm").addEventListener("click", () => void confirmSetup());
+    setStatus(status, "Dry run passed. Nothing has been sent yet.");
+  } catch (e) { setStatus(status, errMsg(e), "err"); } finally { button.disabled = false; }
+});
+
+const confirmSetup = async () => {
+  const p = configPlan;
+  if (!p) return;
+  const status = $("setup-status");
+  const button = $<HTMLButtonElement>("setup-confirm");
+  button.disabled = true;
+  try {
+    setStatus(status, "Confirm the registration in your wallet…");
+    const r = await registerConfig(await requireSession(), p);
+    closeSetupPlan();
+    setStatus(status, `✓ Registered · ${txLink(r.hash)}<br/>Config ID: <code>${r.id}</code><br/>Config hash: <code>${r.configHash}</code><br/>Owner: <code>${r.owner}</code>
+      <br/>Add these to <code>OFFICIAL</code> in src/policy.ts so new launches use this Config.`, "ok");
+  } catch (e) { setStatus(status, errMsg(e), "err"); button.disabled = false; }
+};
 
 // ---------------------------------------------------------------- curve / trade
 const renderCurve = (v: CurveView) => {
@@ -175,7 +287,7 @@ $("trade").addEventListener("click", async () => {
       const p = await planTrade(current.curve, { side, amountIn, recipient: s.account, slippageBps: 100 });
       plan = { plan: p, amountIn, key };
       $("quote").innerHTML = `≈ ${fmt(p.quote.amountOut, p.tokenOut.decimals, 4)} ${esc(p.tokenOut.symbol)}
-        <span class="muted">· min ${fmt(p.minimumAmountOut, p.tokenOut.decimals, 4)} (1% slippage) · fee ${fmt(p.quote.fee, token.decimals)}</span>
+        <span class="muted">· min ${fmt(p.minimumAmountOut, p.tokenOut.decimals, 4)} (1% slippage) · trading fee ${(p.view.state.currentFeeBps / 100).toFixed(2)}% · 1–3 wallet confirmations</span>
         ${p.boundary ? `<br/>🏁 This buy completes the curve — only ${fmt(p.fill.consumedAmountIn, token.decimals)} ${esc(token.symbol)} will be spent.` : ""}`;
       setStatus(status, "Review the quote, then press the button again to sign.");
       updateAmountLabel();
@@ -187,6 +299,7 @@ $("trade").addEventListener("click", async () => {
     plan = undefined;
     $("quote").textContent = "";
     updateAmountLabel();
+    void refreshEarnings();
     setTimeout(() => void loadCurve(current!.curve, receipt.blockNumber), 800);
   } catch (e) {
     setStatus(status, errMsg(e), "err");
@@ -250,6 +363,14 @@ const loadFeed = async () => {
 $("refresh").addEventListener("click", () => void loadFeed());
 
 // ---------------------------------------------------------------- boot
+const showSetup = () => {
+  const open = location.hash === "#setup";
+  $("setup").classList.toggle("hidden", !open);
+  if (open) $("setup").scrollIntoView({ block: "start" });
+};
+window.addEventListener("hashchange", showSetup);
+showSetup();
+if (!OFFICIAL) configField().placeholder = "auto (shared Config)";
 const fromHash = location.hash.slice(1);
 if (isAddress(fromHash)) { $<HTMLInputElement>("curve").value = fromHash; void loadCurve(fromHash); }
 void loadFeed();

@@ -112,9 +112,25 @@ const ensureGiwa = async (eth: Eip1193) => {
   }
 };
 
-const sendAndWait = async (s: Session, tx: { to: Address; data: Hex; value?: bigint }) => {
-  // Simulate against current state first so a revert never costs gas.
-  await publicClient.call({ account: s.account, to: tx.to, data: tx.data, value: tx.value });
+/**
+ * Dry-runs a transaction so a revert never costs gas. The public RPC is load-balanced and some
+ * nodes trail by a few blocks, so a step that depends on an earlier one is simulated at that
+ * step's block, and retried while a node catches up.
+ */
+const simulate = async (account: Address, tx: { to: Address; data: Hex; value?: bigint }, afterBlock?: bigint) => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await publicClient.call({ account, to: tx.to, data: tx.data, value: tx.value, ...(afterBlock ? { blockNumber: afterBlock } : {}) });
+      return;
+    } catch (error) {
+      if (afterBlock === undefined || attempt >= 8) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  }
+};
+
+const sendAndWait = async (s: Session, tx: { to: Address; data: Hex; value?: bigint }, afterBlock?: bigint) => {
+  await simulate(s.account, tx, afterBlock);
   const hash = await s.wallet.sendTransaction({ account: s.account, chain: giwa, ...tx });
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
   if (receipt.status !== "success") throw new Error(`Transaction reverted: ${hash}`);
@@ -366,6 +382,7 @@ export const planTrade = async (
 };
 
 export const executeTrade = async (s: Session, plan: TradePlan, amountIn: bigint, onStep: (m: string) => void) => {
+  let settled: bigint | undefined; // block of the last wrap/approve this trade depends on
   const held = await publicClient.readContract({ address: plan.tokenIn, abi: erc20Abi, functionName: "balanceOf", args: [s.account] });
   if (held < amountIn) {
     if (plan.tokenIn.toLowerCase() !== WETH.toLowerCase()) {
@@ -375,20 +392,20 @@ export const executeTrade = async (s: Session, plan: TradePlan, amountIn: bigint
     const eth = await publicClient.getBalance({ address: s.account });
     if (eth < shortfall) throw new Error("Not enough ETH to wrap into WETH for this buy.");
     onStep("Step 1/3 · Wrap ETH → WETH in your wallet…");
-    await wrapEth(s, shortfall);
+    settled = (await wrapEth(s, shortfall)).blockNumber;
   }
   const allowance = await publicClient.readContract({
     address: plan.tokenIn, abi: erc20Abi, functionName: "allowance", args: [s.account, plan.view.curve],
   });
   if (allowance < amountIn) {
     onStep("Step 2/3 · Approve the exact amount in your wallet…");
-    await sendAndWait(s, {
+    settled = (await sendAndWait(s, {
       to: plan.tokenIn,
       data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [plan.view.curve, amountIn] }),
-    });
+    }, settled)).blockNumber;
   }
   onStep("Step 3/3 · Confirm the swap in your wallet…");
-  return sendAndWait(s, plan.transaction);
+  return sendAndWait(s, plan.transaction, settled);
 };
 
 export const migrate = async (s: Session, curve: Address) => {

@@ -117,13 +117,14 @@ const ensureGiwa = async (eth: Eip1193) => {
  * nodes trail by a few blocks, so a step that depends on an earlier one is simulated at that
  * step's block, and retried while a node catches up.
  */
-const simulate = async (account: Address, tx: { to: Address; data: Hex; value?: bigint }, afterBlock?: bigint) => {
+const simulate = (account: Address, tx: { to: Address; data: Hex; value?: bigint }, afterBlock?: bigint) =>
+  whenSynced(afterBlock, () => publicClient.call({ account, to: tx.to, data: tx.data, value: tx.value, blockNumber: afterBlock }));
+
+/** Runs a read pinned to a fresh block, retrying while a trailing RPC node catches up to it. */
+export const whenSynced = async <T,>(blockNumber: bigint | undefined, read: () => Promise<T>): Promise<T> => {
   for (let attempt = 1; ; attempt++) {
-    try {
-      await publicClient.call({ account, to: tx.to, data: tx.data, value: tx.value, ...(afterBlock ? { blockNumber: afterBlock } : {}) });
-      return;
-    } catch (error) {
-      if (afterBlock === undefined || attempt >= 8) throw error;
+    try { return await read(); } catch (error) {
+      if (blockNumber === undefined || attempt >= 8) throw error;
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
   }
@@ -333,8 +334,8 @@ const feeVault = () => publicClient.readContract({
 }) as Promise<Address>;
 
 /** WETH curve fees waiting for this wallet, as launchpad owner and as token creator combined. */
-export const claimableFees = async (account: Address) => publicClient.readContract({
-  address: await feeVault(), abi: feeVaultAbi, functionName: "claimable", args: [WETH, account],
+export const claimableFees = async (account: Address, blockNumber?: bigint) => publicClient.readContract({
+  address: await feeVault(), abi: feeVaultAbi, functionName: "claimable", args: [WETH, account], blockNumber,
 }) as Promise<bigint>;
 
 export const claimFees = async (s: Session) =>

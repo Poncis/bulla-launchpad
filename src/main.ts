@@ -2,7 +2,7 @@ import { formatUnits, isAddress, parseEther, parseUnits, type Address } from "vi
 import {
   EXPLORER, WETH,
   balances, claimableFees, claimFees, connect, defaultConfig, executeLaunch, executeTrade, makeMetadataUri, migrate,
-  planConfig, planLaunch, planTrade, readConfig, readCurve, recentLaunches, registerConfig, tokenInfo, wrapEth,
+  planConfig, planLaunch, planTrade, readConfig, readCurve, recentLaunches, registerConfig, tokenInfo, whenSynced, wrapEth,
   type ConfigPlan, type CurveView, type LaunchPlan, type Session, type TradePlan,
 } from "./ammora";
 import { OFFICIAL, feeSplit, type FeePreset, type Target } from "./policy";
@@ -51,10 +51,11 @@ const doConnect = async () => {
   void refreshBalances();
   void refreshEarnings();
 };
-const refreshEarnings = async () => {
+const refreshEarnings = async (blockNumber?: bigint) => {
   if (!session) return;
+  const { account } = session;
   try {
-    const owed = await claimableFees(session.account);
+    const owed = await whenSynced(blockNumber, () => claimableFees(account, blockNumber));
     $("earned").textContent = `Your unclaimed curve fees: ${fmt(owed, 18, 9)} WETH`;
     $("earnings").classList.toggle("hidden", owed === 0n);
   } catch { $("earnings").classList.add("hidden"); }
@@ -66,8 +67,8 @@ $("claim").addEventListener("click", async () => {
     setStatus(status, "Confirm the claim in your wallet…");
     const r = await claimFees(s);
     setStatus(status, `✓ Fees claimed · ${txLink(r.transactionHash)}`, "ok");
-    void refreshBalances();
-    void refreshEarnings();
+    void refreshBalances(r.blockNumber);
+    void refreshEarnings(r.blockNumber);
   } catch (e) { setStatus(status, errMsg(e), "err"); }
 });
 $("connect").addEventListener("click", () => doConnect().catch((e) => alert(errMsg(e))));
@@ -75,7 +76,8 @@ $("connect").addEventListener("click", () => doConnect().catch((e) => alert(errM
 const refreshBalances = async (blockNumber?: bigint) => {
   if (!session) return;
   const tokens: Address[] = [WETH, ...(current ? [current.state.baseToken] : [])];
-  const b = await balances(session.account, tokens, blockNumber);
+  const { account } = session;
+  const b = await whenSynced(blockNumber, () => balances(account, tokens, blockNumber));
   const parts = [`ETH ${fmt(b.native, 18)}`, `WETH ${fmt(b.erc[0]!, 18)}`];
   if (current) parts.push(`${esc(current.base.symbol)} ${fmt(b.erc[1]!, current.base.decimals, 2)}`);
   $("balances").textContent = `Your balance · ${parts.join(" · ")}`;
@@ -240,7 +242,7 @@ const loadCurve = async (curve: Address, atBlock?: bigint) => {
   $("curve-view").className = "curve-view muted";
   $("curve-view").textContent = "Reading curve…";
   try {
-    current = await readCurve(curve, atBlock);
+    current = await whenSynced(atBlock, () => readCurve(curve, atBlock));
     renderCurve(current);
     void refreshBalances(atBlock);
   } catch (e) {
@@ -299,7 +301,7 @@ $("trade").addEventListener("click", async () => {
     plan = undefined;
     $("quote").textContent = "";
     updateAmountLabel();
-    void refreshEarnings();
+    void refreshEarnings(receipt.blockNumber);
     setTimeout(() => void loadCurve(current!.curve, receipt.blockNumber), 800);
   } catch (e) {
     setStatus(status, errMsg(e), "err");
@@ -313,7 +315,7 @@ $("wrap").addEventListener("click", async () => {
     setStatus(status, "Confirm the wrap in your wallet…");
     const r = await wrapEth(s, parseEther("0.002"));
     setStatus(status, `✓ Wrapped 0.002 ETH · ${txLink(r.transactionHash)}`, "ok");
-    void refreshBalances();
+    void refreshBalances(r.blockNumber);
   } catch (e) { setStatus(status, errMsg(e), "err"); }
 });
 
